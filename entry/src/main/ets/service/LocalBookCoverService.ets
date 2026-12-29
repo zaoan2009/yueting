@@ -41,13 +41,13 @@ export class LocalBookCoverService {
       const hash = (await digest.digest()).data;
       const name = Array.from(hash).map((byte: number): string => byte.toString(16).padStart(2, '0')).join('');
       const directory = `${context.cacheDir}/local_book_covers_v1`;
-      if (!fileIo.accessSync(directory)) {
-        try { fileIo.mkdirSync(directory, true); } catch (error) {
-          if (!fileIo.accessSync(directory)) throw new Error(String(error));
+      if (!await fileIo.access(directory)) {
+        try { await fileIo.mkdir(directory, true); } catch (error) {
+          if (!await fileIo.access(directory)) throw new Error(String(error));
         }
       }
       const path = `${directory}/${name}.jpg`;
-      if (fileIo.accessSync(path) && fileIo.statSync(path).size > 0) return path;
+      if (await fileIo.access(path) && (await fileIo.stat(path)).size > 0) return path;
       const bytes = await context.resourceManager.getMediaContent($r('app.media.local_book_cover_placeholder').id);
       source = image.createImageSource(bytes.buffer);
       background = await source.createPixelMap();
@@ -61,17 +61,20 @@ export class LocalBookCoverService {
       packer = image.createImagePacker();
       const encoded = await packer.packToData(output, { format: 'image/jpeg', quality: 92 });
       temporary = `${path}.${util.generateRandomUUID()}.tmp`;
-      const file = fileIo.openSync(temporary, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY);
-      try { fileIo.writeSync(file.fd, encoded); } finally { fileIo.closeSync(file); }
-      fileIo.renameSync(temporary, path);
+      const file: fileIo.File = await fileIo.open(temporary, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY);
+      try {
+        const written: number = await fileIo.write(file.fd, encoded);
+        if (written !== encoded.byteLength) throw new Error('封面文件写入不完整');
+      } finally { await fileIo.close(file); }
+      await fileIo.rename(temporary, path);
       temporary = '';
-      LocalBookCoverService.trimCache(directory, path);
+      await LocalBookCoverService.trimCache(directory, path);
       return path;
     } catch (error) {
       hilog.warn(0xFF00, 'LocalBookCover', 'render failed: %{public}s', String(error));
       return '';
     } finally {
-      if (temporary) { try { fileIo.unlinkSync(temporary); } catch (_) {} }
+      if (temporary) { try { await fileIo.unlink(temporary); } catch (_) {} }
       if (packer) { try { await packer.release(); } catch (_) {} }
       if (output) { try { await output.release(); } catch (_) {} }
       if (background) { try { await background.release(); } catch (_) {} }
@@ -99,18 +102,21 @@ export class LocalBookCoverService {
     paragraph.paint(canvas, SIZE * (1 - width) / 2, SIZE * top + (SIZE * height - paragraph.getHeight()) / 2);
   }
 
-  private static trimCache(directory: string, current: string): void {
+  private static async trimCache(directory: string, current: string): Promise<void> {
     try {
-      const files = fileIo.listFileSync(directory).filter((name: string): boolean => name.endsWith('.jpg'));
+      const files: string[] = (await fileIo.listFile(directory)).filter((name: string): boolean => name.endsWith('.jpg'));
       if (files.length <= 32) return;
-      files.sort((a: string, b: string): number =>
-        fileIo.statSync(`${directory}/${a}`).mtime - fileIo.statSync(`${directory}/${b}`).mtime);
+      const times: Map<string, number> = new Map();
+      for (const name of files) {
+        times.set(name, (await fileIo.stat(`${directory}/${name}`)).mtime);
+      }
+      files.sort((a: string, b: string): number => (times.get(a) ?? 0) - (times.get(b) ?? 0));
       let remaining = files.length;
       for (const name of files) {
         if (remaining <= 32) break;
         const path = `${directory}/${name}`;
         if (path === current) continue;
-        fileIo.unlinkSync(path);
+        await fileIo.unlink(path);
         remaining--;
       }
     } catch (_) { /* 缓存清理不影响已生成的封面。 */ }

@@ -24,19 +24,19 @@ export class LocalRuleSourceDownloadService {
     LocalRuleSourceDownloadService.controller = undefined;
     LocalRuleSourceDownloadService.context = undefined;
   }
-  private static read(path: string): string {
-    const size = fileIo.statSync(path).size;
+  private static async read(path: string): Promise<string> {
+    const size: number = (await fileIo.stat(path)).size;
     if (size <= 0 || size > LocalRuleSourceDownloadService.MAX_BYTES) throw new Error('书源文件大小无效');
-    const file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
+    const file: fileIo.File = await fileIo.open(path, fileIo.OpenMode.READ_ONLY);
     try {
-      const bytes = new ArrayBuffer(size);
-      const count = fileIo.readSync(file.fd, bytes);
+      const bytes: ArrayBuffer = new ArrayBuffer(size);
+      const count: number = await fileIo.read(file.fd, bytes);
       if (count !== size) throw new Error('书源下载文件不完整');
       return CharsetCodec.decodeBuffer(bytes);
-    } finally { fileIo.closeSync(file); }
+    } finally { await fileIo.close(file); }
   }
-  private static remove(path: string): void {
-    try { fileIo.unlinkSync(path); } catch (_error) {}
+  private static async remove(path: string): Promise<void> {
+    try { await fileIo.unlink(path); } catch (_error) {}
   }
   private static async ready(): Promise<void> {
     WebEngineGate.instance.needRuleBrowser = true;
@@ -69,7 +69,8 @@ export class LocalRuleSourceDownloadService {
     const lease = await LocalRuleWebSession.acquire(20000);
     const path = `${context.cacheDir}/source_web_import_${Date.now()}.json`;
     try {
-      return await new Promise<string>((resolve, reject) => {
+      let downloadedPath: string = '';
+      const body: string = await new Promise<string>((resolve, reject) => {
         let settled = false;
         const finish = (body: string, error: string): void => {
           if (settled) return;
@@ -91,7 +92,10 @@ export class LocalRuleSourceDownloadService {
         });
         delegate.onDownloadFinish((item: webview.WebDownloadItem): void => {
           if (settled) return;
-          try { finish(LocalRuleSourceDownloadService.read(item.getFullPath() || path), ''); }
+          try {
+            downloadedPath = item.getFullPath() || path;
+            finish('', '');
+          }
           catch (_error) { finish('', '书源网页下载文件无效'); }
         });
         delegate.onDownloadUpdated((item: webview.WebDownloadItem): void => {
@@ -103,10 +107,13 @@ export class LocalRuleSourceDownloadService {
         try { controller.setDownloadDelegate(delegate); controller.loadUrl(address); }
         catch (_error) { finish('', '书源网页下载启动失败'); }
       });
+      if (!downloadedPath) return body;
+      try { return await LocalRuleSourceDownloadService.read(downloadedPath); }
+      catch (_error) { throw new Error('书源网页下载文件无效'); }
     } finally {
       try { LocalRuleSourceDownloadService.item?.cancel(); controller.stop(); } catch (_error) {}
       LocalRuleSourceDownloadService.item = undefined;
-      LocalRuleSourceDownloadService.remove(path);
+      await LocalRuleSourceDownloadService.remove(path);
       LocalRuleWebSession.release(lease);
     }
   }
@@ -138,10 +145,10 @@ export class LocalRuleSourceDownloadService {
           else if (info.status === request.SESSION_FAILED) finish('书源系统下载失败');
         }).catch((): void => finish('书源系统下载状态读取失败'));
       });
-      return LocalRuleSourceDownloadService.read(path);
+      return await LocalRuleSourceDownloadService.read(path);
     } finally {
       try { await task?.delete(); } catch (_error) {}
-      LocalRuleSourceDownloadService.remove(path);
+      await LocalRuleSourceDownloadService.remove(path);
     }
   }
 }
